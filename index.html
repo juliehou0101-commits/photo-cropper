@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>掃描照片自動分割工具（自動去白邊＋單邊微調版）</title>
+  <title>掃描照片自動分割工具（支援黑底相簿版）</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <script async src="https://docs.opencv.org/4.8.0/opencv.js" onload="onOpenCvReady()"></script>
   <style>
@@ -72,17 +72,18 @@
         <label>偵測演算法</label>
         <select id="modeSelect">
           <option value="canny">Canny 邊緣 + 膨脹（白底／白邊老照片）</option>
-          <option value="thresh">亮度反差閾值（掃描時墊深色紙）</option>
+          <option value="dark_bg">黑色／深色相簿底頁模式（黑底相簿／墊深色紙）</option>
+          <option value="light_bg">純白掃描底板模式（白底無白邊照片）</option>
         </select>
       </div>
 
       <div class="control">
-        <label><span>邊緣靈敏度</span><span id="valSens">35</span></label>
+        <label><span id="labelSens">邊緣靈敏度</span><span id="valSens">35</span></label>
         <input type="range" id="sensSlider" min="10" max="150" value="35" />
       </div>
 
       <div class="control">
-        <label><span>膨脹修補 (補齊白邊斷裂)</span><span id="valDilate">4</span></label>
+        <label><span id="labelDilate">膨脹修補 (補齊白邊斷裂)</span><span id="valDilate">4</span></label>
         <input type="range" id="dilateSlider" min="1" max="15" value="4" />
       </div>
 
@@ -125,10 +126,10 @@
       <button id="zipBtn" class="btn btn-success" disabled>2. 打包下載全部 (ZIP)</button>
 
       <div class="tip">
-        <strong>去白邊與手動微調：</strong><br />
-        • <b>白色虛線</b>：代表內縮後的實際裁切範圍。<br />
-        • <b>單邊微調</b>：拖曳綠框四邊中點的白色短條。<br />
-        • <b>四角縮放／移動／旋轉</b>：拖曳角點、框內或頂端藍點。
+        <strong>黑底相簿微調技巧：</strong><br />
+        • 切換為<b>「黑色／深色相簿底頁模式」</b>會自動帶入推薦參數。<br />
+        • 若兩張照片黏在一起，請把「分離貼近照片」拉高至 4～6。<br />
+        • 若漏抓較暗的照片，調高「靈敏度」；若誤抓灰底，則調低。
       </div>
     </aside>
 
@@ -180,15 +181,50 @@
     const enhanceStrengthSlider = document.getElementById("enhanceStrengthSlider");
     const valEnhance = document.getElementById("valEnhance");
     const marginSlider = document.getElementById("marginSlider");
+    const modeSelect = document.getElementById("modeSelect");
+    const sensSlider = document.getElementById("sensSlider");
+    const dilateSlider = document.getElementById("dilateSlider");
+    const sepSlider = document.getElementById("sepSlider");
+    const minAreaSlider = document.getElementById("minAreaSlider");
+    const labelSens = document.getElementById("labelSens");
+    const labelDilate = document.getElementById("labelDilate");
 
-    const detectControls = ["modeSelect", "sensSlider", "dilateSlider", "sepSlider", "minAreaSlider"];
+    function updateSliderLabels() {
+      document.getElementById("valSens").textContent = sensSlider.value;
+      document.getElementById("valDilate").textContent = dilateSlider.value;
+      document.getElementById("valSep").textContent = sepSlider.value;
+      document.getElementById("valMinArea").textContent = minAreaSlider.value + "%";
+    }
 
-    detectControls.forEach(id => {
-      document.getElementById(id).addEventListener("input", () => {
-        document.getElementById("valSens").textContent = document.getElementById("sensSlider").value;
-        document.getElementById("valDilate").textContent = document.getElementById("dilateSlider").value;
-        document.getElementById("valSep").textContent = document.getElementById("sepSlider").value;
-        document.getElementById("valMinArea").textContent = document.getElementById("minAreaSlider").value + "%";
+    // 切換偵測模式時，自動帶入對應的推薦參數
+    modeSelect.addEventListener("change", () => {
+      const mode = modeSelect.value;
+      if (mode === "dark_bg") {
+        labelSens.textContent = "黑底反差靈敏度 (越高越抓暗部)";
+        labelDilate.textContent = "修補照片暗邊強度";
+        sensSlider.value = 75;
+        dilateSlider.value = 2;
+        sepSlider.value = 3;
+      } else if (mode === "light_bg") {
+        labelSens.textContent = "白底反差閾值";
+        labelDilate.textContent = "閉合修補強度";
+        sensSlider.value = 35;
+        dilateSlider.value = 3;
+        sepSlider.value = 2;
+      } else {
+        labelSens.textContent = "邊緣靈敏度";
+        labelDilate.textContent = "膨脹修補 (補齊白邊斷裂)";
+        sensSlider.value = 35;
+        dilateSlider.value = 4;
+        sepSlider.value = 2;
+      }
+      updateSliderLabels();
+      if (origImage && cvReady) detectPhotos();
+    });
+
+    [sensSlider, dilateSlider, sepSlider, minAreaSlider].forEach(el => {
+      el.addEventListener("input", () => {
+        updateSliderLabels();
         if (origImage && cvReady) detectPhotos();
       });
     });
@@ -236,7 +272,6 @@
       }
     }
 
-    // 智慧偵測並切除四周殘留的白邊／掃描底色（單邊最多切除 6% 保護畫面）
     function autoTrimWhiteBorders(canvas) {
       const w = canvas.width;
       const h = canvas.height;
@@ -287,7 +322,6 @@
       let right = w - 1;
       while (right > w - 1 - maxTrimX && isWhiteCol(right)) right--;
 
-      // 若有偵測到白邊，額外內縮 2px 消除抗鋸齒白暈
       if (top > 0) top = Math.min(maxTrimY, top + 2);
       if (bottom < h - 1) bottom = Math.max(h - 1 - maxTrimY, bottom - 2);
       if (left > 0) left = Math.min(maxTrimX, left + 2);
@@ -480,11 +514,11 @@
       previewCanvas.height = ph;
       ctx.drawImage(origImage, 0, 0, pw, ph);
 
-      const mode = document.getElementById("modeSelect").value;
-      const sens = parseInt(document.getElementById("sensSlider").value, 10);
-      const dilateSize = parseInt(document.getElementById("dilateSlider").value, 10);
-      const sepLevel = parseInt(document.getElementById("sepSlider").value, 10);
-      const minAreaPct = parseFloat(document.getElementById("minAreaSlider").value) / 100;
+      const mode = modeSelect.value;
+      const sens = parseInt(sensSlider.value, 10);
+      const dilateSize = parseInt(dilateSlider.value, 10);
+      const sepLevel = parseInt(sepSlider.value, 10);
+      const minAreaPct = parseFloat(minAreaSlider.value) / 100;
 
       let src = cv.imread(previewCanvas);
       let gray = new cv.Mat();
@@ -507,7 +541,31 @@
         cv.drawContours(mask, fillContours, -1, new cv.Scalar(255), -1);
         fillContours.delete();
         fillHier.delete();
+      } else if (mode === "dark_bg") {
+        // 黑色／深色相簿底頁模式：將較亮的照片區塊設為前景 (255)，黑底與深紅封面設為背景 (0)
+        let threshVal = Math.max(20, Math.min(235, 175 - sens));
+        cv.threshold(blurred, mask, threshVal, 255, cv.THRESH_BINARY);
+
+        // 1. 先做小型開運算，濾除相簿上方線圈反光與細小殘膠雜點
+        let kOpen = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+        cv.morphologyEx(mask, mask, cv.MORPH_OPEN, kOpen);
+        kOpen.delete();
+
+        // 2. 溫和閉運算修補照片邊緣的暗處（限制最大核避免把緊鄰照片黏合）
+        let closeR = Math.min(dilateSize, 6);
+        let kClose = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(closeR * 2 + 1, closeR * 2 + 1));
+        cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, kClose);
+        kClose.delete();
+
+        // 3. 填滿照片內部的深色區域（如頭髮、陰影），不外擴照片邊界
+        let fillContours = new cv.MatVector();
+        let fillHier = new cv.Mat();
+        cv.findContours(mask, fillContours, fillHier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+        cv.drawContours(mask, fillContours, -1, new cv.Scalar(255), -1);
+        fillContours.delete();
+        fillHier.delete();
       } else {
+        // 純白掃描底板模式：深於閾值的照片為前景 (255)
         let threshVal = 255 - sens;
         cv.threshold(blurred, mask, threshVal, 255, cv.THRESH_BINARY_INV);
         let kClose = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(dilateSize * 2 + 1, dilateSize * 2 + 1));
@@ -533,8 +591,10 @@
         let area = cv.contourArea(cnt);
         if (area >= totalArea * minAreaPct && area <= totalArea * 0.95) {
           let rect = cv.minAreaRect(cnt);
-          // 扣回膨脹修補外擴的邊界，讓綠框緊貼照片邊緣
-          let pad = sepLevel * 2 - Math.round(dilateSize * 1.2);
+          // Canny 模式需扣回膨脹外擴；黑底/白底模式僅補回侵蝕分離量
+          let pad = mode === "canny"
+            ? sepLevel * 2 - Math.round(dilateSize * 1.2)
+            : sepLevel * 2;
           let w = Math.max(24, rect.size.width + pad);
           let h = Math.max(24, rect.size.height + pad);
           let angle = rect.angle;
@@ -545,7 +605,11 @@
             angle += 90;
             [w, h] = [h, w];
           }
-          detectedBoxes.push({ cx: rect.center.x, cy: rect.center.y, w, h, angle, enabled: true });
+          // 排除細長掃描器邊條（長寬比超過 5.5 倍的非照片區塊）
+          const aspect = Math.max(w / h, h / w);
+          if (aspect <= 5.5) {
+            detectedBoxes.push({ cx: rect.center.x, cy: rect.center.y, w, h, angle, enabled: true });
+          }
         }
         cnt.delete();
       }
@@ -607,7 +671,6 @@
         ctx.setLineDash(box.enabled ? [] : [8, 6]);
         ctx.strokeRect(-box.w / 2, -box.h / 2, box.w, box.h);
 
-        // 白色虛線標示內縮後的實際裁切範圍
         if (box.enabled && marginPct > 0) {
           const iw = box.w * (1 - marginPct * 2);
           const ih = box.h * (1 - marginPct * 2);
@@ -634,7 +697,6 @@
           ctx.strokeStyle = "#0f172a";
           ctx.lineWidth = 2;
 
-          // 四個角點
           const corners = [
             [-box.w / 2, -box.h / 2], [box.w / 2, -box.h / 2],
             [box.w / 2, box.h / 2],   [-box.w / 2, box.h / 2]
@@ -654,7 +716,6 @@
           ctx.fillRect(box.w / 2 - 4, -8, 8, 16);
           ctx.strokeRect(box.w / 2 - 4, -8, 8, 16);
 
-          // 旋轉控制桿
           ctx.beginPath();
           ctx.moveTo(0, -box.h / 2);
           ctx.lineTo(0, -box.h / 2 - 26);
@@ -684,14 +745,12 @@
       if (selectedIdx >= 0 && selectedIdx < detectedBoxes.length) {
         const b = detectedBoxes[selectedIdx];
 
-        // 1. 旋轉點
         const rotHandle = localToWorld(b, 0, -b.h / 2 - 26);
         if (Math.hypot(pos.x - rotHandle.x, pos.y - rotHandle.y) <= 14) {
           dragState = { type: "rotate", boxIdx: selectedIdx };
           return;
         }
 
-        // 2. 四角縮放點
         const corners = [{ sx: -1, sy: -1 }, { sx: 1, sy: -1 }, { sx: 1, sy: 1 }, { sx: -1, sy: 1 }];
         for (const c of corners) {
           const pt = localToWorld(b, c.sx * b.w / 2, c.sy * b.h / 2);
@@ -702,7 +761,6 @@
           }
         }
 
-        // 3. 四邊中點（單邊推拉）
         const edges = [
           { axis: "y", sign: -1, lx: 0, ly: -b.h / 2, ox: 0, oy: b.h / 2 },
           { axis: "y", sign: 1,  lx: 0, ly: b.h / 2,  ox: 0, oy: -b.h / 2 },
@@ -719,7 +777,6 @@
         }
       }
 
-      // 4. 點擊框內部選取與移動
       let hitIdx = -1;
       for (let i = detectedBoxes.length - 1; i >= 0; i--) {
         const b = detectedBoxes[i];
